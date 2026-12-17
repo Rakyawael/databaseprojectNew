@@ -1,0 +1,83 @@
+erDiagram
+    warehouses ||--o{ inventory : "holds stock in"
+    products   ||--o{ inventory : "is stocked as"
+    inventory  ||--o{ stock_movements : "history of"
+    customers  ||--o{ orders : "places"
+    warehouses ||--o{ orders : "ships"
+    orders     ||--|{ order_items : "contains"
+    products   ||--o{ order_items : "appears in"
+    orders     |o--o{ stock_movements : "causes (sale / cancel)"
+
+    warehouses {
+        UUID warehouse_id PK
+        STRING code UK
+        STRING name
+        STRING city
+        STRING status "active, closed"
+        TIMESTAMPTZ created_at
+    }
+
+    products {
+        UUID product_id PK
+        STRING sku UK
+        STRING name
+        STRING category
+        DECIMAL unit_price "DECIMAL(12,2), >= 0"
+        STRING status "active, discontinued"
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ updated_at
+    }
+
+    customers {
+        UUID customer_id PK
+        STRING full_name
+        STRING email UK
+        STRING phone "nullable"
+        TIMESTAMPTZ created_at
+    }
+
+    inventory {
+        UUID warehouse_id PK, FK
+        UUID product_id PK, FK
+        INT8 quantity "CHECK >= 0"
+        INT8 reorder_level
+        TIMESTAMPTZ updated_at
+    }
+
+    orders {
+        UUID order_id PK
+        UUID customer_id FK
+        UUID warehouse_id FK
+        STRING status "placed, cancelled"
+        DECIMAL total_amount "DECIMAL(14,2)"
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ updated_at
+    }
+
+    order_items {
+        UUID order_id PK, FK
+        UUID product_id PK, FK
+        INT8 quantity "CHECK > 0"
+        DECIMAL unit_price "price at order time"
+    }
+
+    stock_movements {
+        UUID movement_id PK
+        UUID warehouse_id FK "FK (warehouse_id, product_id) -> inventory"
+        UUID product_id FK
+        INT8 quantity_change "+ in, - out, never 0"
+        STRING reason "initial, restock, sale, order_cancel, transfer_in/out, adjustment"
+        UUID order_id FK "nullable"
+        STRING note "nullable"
+        TIMESTAMPTZ created_at
+    }
+
+    idempotency_keys {
+        STRING idempotency_key PK
+        STRING operation "place_order, restock, stock_transfer"
+        STRING request_hash "SHA-256 of request"
+        STRING status "in_progress, completed"
+        JSONB response_body "saved response"
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ expires_at "row-level TTL"
+    }

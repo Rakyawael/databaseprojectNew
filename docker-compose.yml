@@ -1,0 +1,106 @@
+# 3-node CockroachDB v23.1 cluster + HAProxy load balancer.
+#
+#   docker compose up -d        start everything (schema + seed load automatically)
+#   docker compose ps           see the containers
+#   docker compose stop roach2  take a node down (failure test)
+#   docker compose start roach2 bring it back
+#   docker compose down -v      stop and DELETE all data (fresh start)
+#
+# Ports on your machine:
+#   26257 -> HAProxy (the app connects here)      8404 -> HAProxy stats page
+#   26258/26259/26260 -> roach1/2/3 directly     8080/8081/8082 -> DB Console (Admin UI)
+
+x-roach: &roach
+  image: cockroachdb/cockroach:v23.1.28
+  # Restart a node if it crashes; `docker compose stop` still keeps it stopped.
+  restart: unless-stopped
+
+services:
+  roach1:
+    <<: *roach
+    hostname: roach1
+    command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach1 --cache=256MiB --max-sql-memory=256MiB
+    ports:
+      - "26258:26257"
+      - "8080:8080"
+    volumes:
+      - roach1-data:/cockroach/cockroach-data
+      - ./db:/db:ro          # SQL files, so you can run: cockroach sql ... -f /db/verify.sql
+
+  roach2:
+    <<: *roach
+    hostname: roach2
+    command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach2 --cache=256MiB --max-sql-memory=256MiB
+    ports:
+      - "26259:26257"
+      - "8081:8080"
+    volumes:
+      - roach2-data:/cockroach/cockroach-data
+      - ./db:/db:ro          # SQL files, so you can run: cockroach sql ... -f /db/verify.sql
+
+  roach3:
+    <<: *roach
+    hostname: roach3
+    command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach3 --cache=256MiB --max-sql-memory=256MiB
+    ports:
+      - "26260:26257"
+      - "8082:8080"
+    volumes:
+      - roach3-data:/cockroach/cockroach-data
+      - ./db:/db:ro          # SQL files, so you can run: cockroach sql ... -f /db/verify.sql
+
+  # One-shot job: turns the 3 separate processes into ONE cluster.
+  # It keeps trying until roach1 answers. On a second `docker compose up`
+  # the cluster is "already initialized", which also counts as success.
+  init:
+    image: cockroachdb/cockroach:v23.1.28
+    entrypoint: ["sh", "-c"]
+    command:
+      - >
+        until cockroach init --insecure --host=roach1 2>&1 | grep -qE 'successfully initialized|already been initialized'; do
+          echo 'waiting for roach1 ...'; sleep 2;
+        done;
+        echo 'cluster initialized'
+    depends_on:
+      - roach1
+      - roach2
+      - roach3
+    restart: "no"
+
+  # One-shot job: wait until SQL works, then create the schema and load the
+  # seed data. Both files are safe to run again (IF NOT EXISTS / ON CONFLICT).
+  migrate:
+    image: cockroachdb/cockroach:v23.1.28
+    entrypoint: ["sh", "-c"]
+    command:
+      - >
+        until cockroach sql --insecure --host=roach1 -e 'SELECT 1' >/dev/null 2>&1; do
+          echo 'waiting for the cluster ...'; sleep 2;
+        done;
+        cockroach sql --insecure --host=roach1 -f /db/schema.sql &&
+        cockroach sql --insecure --host=roach1 -f /db/seed.sql &&
+        echo 'schema + seed loaded'
+    volumes:
+      - ./db:/db:ro
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  haproxy:
+    image: haproxy:3.4
+    restart: unless-stopped
+    ports:
+      - "26257:26257"
+      - "8404:8404"
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
+      - roach1
+      - roach2
+      - roach3
+
+volumes:
+  roach1-data:
+  roach2-data:
+  roach3-data:
